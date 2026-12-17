@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>Аниматик. Бункер 17-БИС, серия {{СЕРИЯ}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141416;color:#eee;font-family:Segoe UI,Arial,sans-serif}
+header{padding:10px 20px;background:#b3161f;display:flex;justify-content:space-between;align-items:center}
+header h1{font-size:18px;margin:0} header a{color:#ffe0e0;font-size:13px}
+.wrap{max-width:1180px;margin:14px auto;padding:0 16px}
+#view{position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;border-radius:6px;box-shadow:0 4px 30px #000a}
+#stage,#stage svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+#fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
+#sub{position:absolute;left:6%;right:6%;bottom:5%;text-align:center;font-size:clamp(14px,2.1vw,24px);line-height:1.3;
+ text-shadow:0 2px 3px #000,0 0 8px #000;pointer-events:none;font-weight:600}
+#sub b{color:#ffd23f} #sub .w{opacity:.45} #sub .w.on{opacity:1}
+.sepia{filter:sepia(.85) contrast(1.05)}
+.marks{display:none}
+.bar{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+button,select{background:#2a2a2e;color:#eee;border:1px solid #444;border-radius:5px;padding:6px 12px;font-size:14px;cursor:pointer}
+button:hover{background:#38383d} #play{min-width:110px;background:#b3161f;border-color:#b3161f}
+#seek{flex:1;min-width:200px;accent-color:#b3161f} #time{font-family:Consolas,monospace;min-width:120px}
+label{font-size:14px;display:flex;gap:5px;align-items:center}
+#info{margin-top:10px;background:#1f1f22;border-radius:6px;padding:10px 14px;font-size:14px;line-height:1.45;min-height:64px}
+#info .k{color:#ffd23f;font-weight:700} #info .m{color:#9aa}
+.help{color:#889;font-size:12.5px;margin-top:10px;line-height:1.5}
+body.export header,body.export .bar,body.export #info,body.export .help{display:none}
+body.export .wrap{max-width:none;margin:0;padding:0} body.export #view{border-radius:0;box-shadow:none}
+body.export #sub{font-size:3.6vh}
+</style></head><body>
+<header><h1>«БУНКЕР 17-БИС». Серия {{СЕРИЯ}}: аниматик</h1><a href="раскадровка.html">раскадровка →</a></header>
+<div class="wrap">
+ <div id="view"><div id="stage"></div><div id="fade"></div><div id="sub"></div></div>
+ <div class="bar">
+  <button id="play">▶ Смотреть</button>
+  <button id="prev" title="предыдущий кадр (,)">⏮</button><button id="next" title="следующий кадр (.)">⏭</button>
+  <input id="seek" type="range" min="0" step="0.05" value="0"><span id="time">00:00 / 00:00</span>
+ </div>
+ <div class="bar">
+  <select id="scene"></select>
+  <select id="speed"><option value="0.5">×0.5</option><option value="1" selected>×1</option><option value="1.5">×1.5</option><option value="2">×2</option></select>
+  <label><input type="checkbox" id="subs" checked> субтитры</label>
+  <label title="mp3 из папки Озвучка_Серия_{{СЕРИЯ}}/аудио под именами из таблицы озвучки"><input type="checkbox" id="snd" checked> звук: голоса и эффекты</label>
+ </div>
+ <div id="info"></div>
+ <div class="help">Пробел — пауза, ← → — 5 секунд, «,» «.» — кадр назад/вперёд. Персонажи дышат, моргают и говорят, камера делает наезды, панорамы и тряску из раскадровки.
+ Когда появится озвучка, сохраните mp3 в <b>Озвучка_Серия_{{СЕРИЯ}}/аудио/</b> под именами из таблицы, и аниматик будет проигрывать голоса в своих кадрах.
+ Длительности кадров пока оценочные: после озвучки обновите раскадровку.</div>
+</div>
+<script>
+const D = {{ДАННЫЕ}};
+const $ = id => document.getElementById(id);
+const stage = $("stage"), fade = $("fade"), sub = $("sub"), seek = $("seek");
+const N = D.shots.length;
+let T = 0, playing = false, speed = 1, cur = -1, R = null, last = performance.now(), fired = new Set();
+const fmt = s => { s = Math.max(0, s); const m = Math.floor(s / 60), x = Math.floor(s % 60); return String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0"); };
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;            // easeInOutCubic
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8 * t) * Math.cos(16 * t);              // «шлепок» с перелётом ~10%
+const hash = s => { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 9973; return h / 9973; };
+const noise = (t, k) => Math.sin(t * 13.1 + k * 7) * .6 + Math.sin(t * 29.7 + k * 3) * .4;
+
+function shotAt(t) { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.shots[m].s <= t) lo = m; else hi = m - 1; } return lo; }
+
+function mount(i) {
+  cur = i; stage.innerHTML = D.svg[i];
+  const sh = D.shots[i];
+  R = { cam: stage.querySelector(".cam"), pops: [...stage.querySelectorAll(".pop")],
+        figs: [...stage.querySelectorAll(".fig")].map((el, k) => ({
+          el, who: el.dataset.who, st: el.dataset.st || "", seed: hash(el.dataset.who + k + i),
+          head: el.querySelector(".head"), eyes: el.querySelector(".eyes"),
+          mo: el.querySelector(".mo"), mr: el.querySelector(".mr"), lamps: el.querySelector(".lamps"),
+          reels: [...el.querySelectorAll(".reel")], tear: el.querySelector(".tear") })) };
+  $("info").innerHTML = `<span class="k">Кадр ${sh.idx} · Сцена ${sh.scene}</span> <span class="m">· ${sh.plan} · ${sh.cam} · ${fmt(sh.s)} · ${sh.d} с</span><br>${sh.act || ""}`
+    + (sh.snd ? `<br><span class="m">Звук: ${sh.snd}</span>` : "");
+  let k = 0; D.scenes.forEach((x, j) => { if (x.s <= sh.s + 0.001) k = j; }); $("scene").value = String(k);
+}
+
+const MOUTH_OPEN = { "МАМА": 6 }, MOUTH_DEFAULT = 4.2;
+function speakers(t) {
+  const act = D.lines.filter(l => l.a <= t && t < l.b);
+  const set = new Set();
+  for (const l of act) { if (l.who === "ВСЕ ХОРОМ") D.heroes.forEach(h => set.add(h)); else set.add(l.who); }
+  return { set, act };
+}
+
+function render(t) {
+  const i = shotAt(t); if (i !== cur) mount(i);
+  const sh = D.shots[i], lt = t - sh.s, p = clamp(lt / sh.d);
+  // стоп-кадр: последние 45% кадра замирают и выцветают
+  let at = t, frozen = false;
+  if (sh.tr === "стоп-кадр" && p > .55) { at = sh.s + sh.d * .55; frozen = true; }
+  stage.classList.toggle("sepia", frozen || sh.bg === "стоп-кадр");
+  // камера: на статике медленный наезд 0,6%/с, чтобы кадр «жил»
+  const e = ease(p); let s = 1 + 0.006 * lt, dx = 0, dy = 0;
+  switch (sh.cam) {
+    case "наезд": s = 1 + .16 * e; break;
+    case "отъезд": s = 1.16 - .16 * e; break;
+    case "панорама вправо": s = 1.14; dx = 20 - 40 * e; break;
+    case "панорама влево": s = 1.14; dx = -20 + 40 * e; break;
+    case "панорама вверх": s = 1.14; dy = -12 + 24 * e; break;
+    case "панорама вниз": s = 1.14; dy = 12 - 24 * e; break;
+    case "тряска": { const k = 3.2 * (1 - .6 * p); s = 1.07; dx = noise(at * 2.2, 1) * k; dy = noise(at * 2.6, 2) * k; break; }
+  }
+  if (R.cam) R.cam.setAttribute("transform", `translate(160 90) scale(${s.toFixed(4)}) translate(${(-160 + dx).toFixed(2)} ${(-90 + dy).toFixed(2)})`);
+  // всплывающие титры, плашки, облачка
+  for (const g of R.pops) {
+    const k = spring(lt - (+g.dataset.delay || 0)), x = g.dataset.x, y = g.dataset.y;
+    g.setAttribute("transform", `translate(${x} ${y}) scale(${k.toFixed(3)}) translate(${-x} ${-y})`);
+  }
+  // персонажи
+  const { set, act } = speakers(t);
+  for (const f of R.figs) {
+    const talk = set.has(f.who) && !frozen, sd = f.seed * 10, st = f.st;
+    if (f.who === "КУЗЬМИЧ") {
+      f.reels.forEach((r, k) => r.setAttribute("transform", `rotate(${((at * (talk ? 160 : 40) + k * 90) % 360).toFixed(1)} ${r.dataset.x} ${r.dataset.y})`));
+      if (f.lamps) [...f.lamps.children].forEach((c, k) => c.setAttribute("opacity",
+        talk ? (Math.sin(at * 23 + k * 1.9) > -.2 ? 1 : .3) : (.82 + .18 * Math.sin(at * 2 + k)).toFixed(2)));
+      continue;
+    }
+    if (f.who === "ПЫЛЕСОС") { f.el.setAttribute("transform", `translate(${(Math.sin(at * 3) * 3).toFixed(2)} 0)`); continue; }
+    // дыхание (масштаб от ступней) и дрожь от испуга
+    if (f.who !== "МАМА") {
+      const br = (f.who === "БЫЧОК" ? .016 : .011) * Math.sin(at * 2 * Math.PI / (st === "спит" ? 4.2 : 3.1) + sd);
+      const tr = st === "испуг" ? Math.sin(at * 40 + sd) * .6 : 0;
+      f.el.setAttribute("transform", `translate(${tr.toFixed(2)} 0) scale(1 ${(1 + br).toFixed(4)})`);
+    }
+    // голова: покачивание, кивки при речи, всхлипы
+    if (f.head) {
+      const y = +f.head.dataset.y;
+      let rot = Math.sin(at * 1.1 + sd) * 1.2, ty = 0;
+      if (talk) { rot += Math.sin(at * 5.3 + sd) * 3.2; ty = -Math.abs(Math.sin(at * 9 + sd)) * 1.2; }
+      if (st === "плачет") ty += Math.sin(at * 17) * 1.1;
+      f.head.setAttribute("transform", `translate(0 ${ty.toFixed(2)}) rotate(${rot.toFixed(2)} 0 ${y})`);
+    }
+    // моргание раз в 2,6–5 с
+    if (f.eyes && st !== "закрыты" && st !== "спит") {
+      const per = 2.6 + f.seed * 2.4, ph = (at + f.seed * 5) % per, y = +f.eyes.dataset.y;
+      const k = ph < .14 ? Math.max(.08, Math.abs(1 - ph / .07)) : 1;
+      f.eyes.setAttribute("transform", `translate(0 ${y}) scale(1 ${k.toFixed(3)}) translate(0 ${-y})`);
+    }
+    // рот открывается по «слогам», пока звучит реплика
+    if (f.mo) {
+      let open = 0;
+      if (talk) { const syl = Math.abs(Math.sin(at * Math.PI * 4.6 + sd)); open = syl > .25 ? syl * (.6 + .4 * Math.abs(Math.sin(at * 2.3 + sd))) : 0; }
+      f.mo.setAttribute("ry", (open * (MOUTH_OPEN[f.who] || MOUTH_DEFAULT)).toFixed(2));
+      if (f.mr) f.mr.style.display = open > .18 ? "none" : "";
+    }
+    if (f.tear) f.tear.setAttribute("transform", `translate(0 ${((at * 6) % 5).toFixed(2)})`);
+  }
+  // затемнение в конце кадра и проявка в начале следующего
+  let fo = 0;
+  if (sh.tr === "затемнение") fo = clamp((lt - (sh.d - .7)) / .7);
+  if (i > 0 && D.shots[i - 1].tr === "затемнение") fo = Math.max(fo, 1 - clamp(lt / .45));
+  fade.style.opacity = fo.toFixed(3);
+  // субтитры: слова подсвечиваются по мере произнесения
+  const l = act[act.length - 1];
+  sub.style.bottom = sh.ov ? "auto" : "5%"; sub.style.top = sh.ov ? "4%" : "auto";
+  if (l && $("subs").checked) {
+    const q = clamp((t - l.a) / (l.b - l.a)), total = l.text.length;
+    let acc = 0, h = "";
+    for (const w of l.text.split(" ")) { acc += w.length + 1; h += `<span class="w${acc / total <= q + .04 ? " on" : ""}">${w}</span> `; }
+    sub.innerHTML = `<b>${l.who}:</b> ${h}`;
+  } else sub.innerHTML = "";
+  seek.value = t; $("time").textContent = fmt(t) + " / " + fmt(D.total);
+}
+window.renderAt = render;   // для экспорта в видео
+
+function audio(t0, t1) {
+  if (!$("snd").checked) return;
+  for (const l of D.lines) if (l.a >= t0 && l.a < t1 && !fired.has(l.r)) {
+    fired.add(l.r);
+    new Audio(D.audioDir + encodeURIComponent(l.file)).play().catch(() => {});
+  }
+  for (const [k, x] of D.sfx.entries()) if (x.t >= t0 && x.t < t1 && !fired.has("fx" + k)) {
+    fired.add("fx" + k);
+    const a = new Audio(D.sfxDir + encodeURIComponent(x.f)); a.volume = x.v;
+    a.play().then(() => setTimeout(() => a.pause(), x.d * 1000)).catch(() => {});
+  }
+}
+
+function tick(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  if (playing) {
+    const t0 = T; T += dt * speed;
+    if (speed === 1) audio(t0, T);
+    if (T >= D.total) { T = D.total - .01; setPlay(false); }
+    render(T);
+  }
+  requestAnimationFrame(tick);
+}
+function setPlay(v) { playing = v; $("play").textContent = v ? "❚❚ Пауза" : "▶ Смотреть"; fired = new Set(D.lines.filter(l => l.a < T).map(l => l.r)); }
+function go(t) { T = clamp(t, 0, D.total - .01); fired = new Set(D.lines.filter(l => l.a < T).map(l => l.r)); render(T); }
+
+seek.max = D.total;
+D.scenes.forEach((s, k) => $("scene").add(new Option(`Сцена ${s.n}. ${s.name}`, k)));
+$("scene").onchange = e => go(D.scenes[+e.target.value].s);
+$("speed").onchange = e => speed = +e.target.value;
+$("play").onclick = () => setPlay(!playing);
+$("prev").onclick = () => go(D.shots[Math.max(0, cur - (T - D.shots[cur].s < .3 ? 1 : 0))].s);
+$("next").onclick = () => go(D.shots[Math.min(N - 1, cur + 1)].s);
+seek.oninput = () => go(+seek.value);
+$("subs").onchange = () => render(T);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); setPlay(!playing); }
+  else if (e.key === "ArrowRight") go(T + 5); else if (e.key === "ArrowLeft") go(T - 5);
+  else if (e.key === ".") $("next").onclick(); else if (e.key === ",") $("prev").onclick();
+});
+if (location.hash.includes("export")) document.body.classList.add("export");
+const m = location.hash.match(/t=([\d.]+)/);
+go(m ? +m[1] : 0);
+requestAnimationFrame(tick);
+</script></body></html>

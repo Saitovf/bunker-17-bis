@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>Бункер 17-БИС · Shorts, серия {{СЕРИЯ}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141416;color:#eee;font-family:Segoe UI,Arial,sans-serif}
+.wrap{max-width:460px;margin:14px auto;padding:0 12px}
+#view{position:relative;width:100%;aspect-ratio:9/16;background:#000;overflow:hidden;border-radius:12px;box-shadow:0 4px 30px #000a;container-type:size}
+#stage,#stage svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+#fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
+#sub{position:absolute;left:5%;right:5%;bottom:11%;text-align:center;pointer-events:none;font-family:"Arial Black",Arial,sans-serif;
+ font-weight:900;font-size:5.2cqw;line-height:1.18;color:#fff;-webkit-text-stroke:.22em #2a1414;paint-order:stroke fill;text-transform:uppercase}
+#sub .who{display:inline-block;font-size:3.2cqw;padding:.25em .7em;border-radius:1em;margin-bottom:.35em;-webkit-text-stroke:0;color:#2a1414;
+ font-family:Arial,sans-serif;font-weight:800;letter-spacing:.04em}
+#sub .w{opacity:1} #sub .w.on{color:#ffd23f}
+.bar{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+button{background:#2a2a2e;color:#eee;border:1px solid #444;border-radius:5px;padding:6px 12px;font-size:14px;cursor:pointer}
+#play{min-width:110px;background:#b3161f;border-color:#b3161f}
+#seek{flex:1;min-width:150px;accent-color:#b3161f} #time{font-family:Consolas,monospace}
+label{font-size:13px;display:flex;gap:5px;align-items:center}
+#info{margin-top:8px;font-size:13px;color:#aab;line-height:1.4;min-height:40px}
+body.export .bar,body.export #info,body.export h1{display:none}
+body.export .wrap{max-width:none;margin:0;padding:0} body.export #view{border-radius:0;box-shadow:none;width:100vw;height:100vh;aspect-ratio:auto}
+h1{font-size:15px;text-align:center;color:#ffd23f;margin:10px 0}
+</style></head><body>
+<div class="wrap">
+ <h1>«БУНКЕР 17-БИС» · Shorts · серия {{СЕРИЯ}}</h1>
+ <div id="view"><div id="stage"></div><div id="fade"></div><div id="sub"></div></div>
+ <div class="bar"><button id="play">▶ Смотреть</button><input id="seek" type="range" min="0" step="0.05" value="0"><span id="time">00:00</span></div>
+ <div class="bar"><label><input type="checkbox" id="subs" checked> субтитры</label><label><input type="checkbox" id="snd" checked> звук</label></div>
+ <div id="info"></div>
+</div>
+<script>
+const D = {{ДАННЫЕ}};
+const $ = id => document.getElementById(id);
+const stage = $("stage"), fade = $("fade"), sub = $("sub"), seek = $("seek");
+const N = D.shots.length;
+let T = 0, playing = false, cur = -1, R = null, last = performance.now(), fired = new Set();
+const fmt = s => { s = Math.max(0, s); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s % 60)).padStart(2, "0"); };
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+const out3 = p => 1 - Math.pow(1 - p, 3);
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8 * t) * Math.cos(16 * t);
+const hash = s => { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 9973; return h / 9973; };
+const noise = (t, k) => Math.sin(t * 13.1 + k * 7) * .6 + Math.sin(t * 29.7 + k * 3) * .4;
+
+function shotAt(t) { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.shots[m].s <= t) lo = m; else hi = m - 1; } return lo; }
+
+function mount(i) {
+  cur = i; stage.innerHTML = D.svg[i];
+  const sh = D.shots[i];
+  R = { cam: stage.querySelector(".cam"), pops: [...stage.querySelectorAll(".pop")], tw: [...stage.querySelectorAll(".tw")],
+        cards: [...stage.querySelectorAll(".card")].map(el => ({ el, back: el.querySelector(".back"), front: el.querySelector(".front") })),
+        figs: [...stage.querySelectorAll(".fig")].map((el, k) => ({
+          el, who: el.dataset.who, st: el.dataset.st || "", seed: hash(el.dataset.who + k + i),
+          head: el.querySelector(".head"), eyes: el.querySelector(".eyes"),
+          mo: el.querySelector(".mo"), mr: el.querySelector(".mr"), lamps: el.querySelector(".lamps"),
+          reels: [...el.querySelectorAll(".reel")], tear: el.querySelector(".tear"),
+          arms: [...el.querySelectorAll(".arm")].map(a => ({ el: a, x: +a.dataset.x, y: +a.dataset.y, sg: +a.dataset.sg, free: a.dataset.free === "1" })) })) };
+  $("info").innerHTML = `Кадр ${sh.idx} · ${sh.plan} · ${fmt(sh.s)} · ${sh.d} с<br>${sh.act || ""}`;
+}
+
+const MOUTH_OPEN = { "МАМА": 12 }, MOUTH_DEFAULT = 6, FALL_AT = .45;
+function speakers(t) {
+  const act = D.lines.filter(l => l.a <= t && t < l.b), set = new Set();
+  for (const l of act) { if (l.who === "ВСЕ ХОРОМ") D.heroes.forEach(h => set.add(h)); else set.add(l.who); }
+  return { set, act };
+}
+
+function render(t) {
+  const i = shotAt(t); if (i !== cur) mount(i);
+  const sh = D.shots[i], lt = t - sh.s, p = clamp(lt / sh.d), at = t;
+  // камера: на статике лёгкий наезд, чтобы кадр жил
+  const e = ease(p); let s = 1 + 0.008 * lt, dx = 0, dy = 0;
+  switch (sh.cam) {
+    case "наезд": s = 1 + .14 * e; break;
+    case "отъезд": s = 1.14 - .14 * e; break;
+    case "панорама вправо": s = 1.12; dx = 18 - 36 * e; break;
+    case "панорама влево": s = 1.12; dx = -18 + 36 * e; break;
+    case "тряска": { const k = 3.4 * (1 - .5 * p); s = 1.06; dx = noise(at * 2.2, 1) * k; dy = noise(at * 2.6, 2) * k; break; }
+  }
+  if (R.cam) R.cam.setAttribute("transform", `translate(180 320) scale(${s.toFixed(4)}) translate(${(-180 + dx).toFixed(2)} ${(-320 + dy).toFixed(2)})`);
+  for (const g of R.pops) {
+    const k = spring(lt - (+g.dataset.delay || 0)), x = g.dataset.x, y = g.dataset.y;
+    g.setAttribute("transform", `translate(${x} ${y}) scale(${k.toFixed(3)}) translate(${-x} ${-y})`);
+  }
+  R.tw.forEach((el, k) => el.setAttribute("opacity", (.25 + .75 * Math.abs(Math.sin(at * 2.6 + k * 1.7))).toFixed(2)));
+  // карты: прилетают снизу с поворотом, потом переворачиваются рубашкой к зрителю
+  for (const c of R.cards) {
+    const tt = lt - (+c.el.dataset.delay || 0), x = +c.el.dataset.x, y = +c.el.dataset.y;
+    const fly = out3(clamp(tt / .4)), flip = clamp((tt - .5) / .45), ang = flip * Math.PI;
+    const sx = Math.max(.02, Math.abs(Math.cos(ang))), bump = 1 + .1 * Math.sin(clamp((tt - .95) / .3) * Math.PI);
+    const ox = (1 - fly) * 430, oy = (1 - fly) * -70, rot = (1 - fly) * 20;   // влетает справа, лицо героя не закрывает
+    const front = ang > Math.PI / 2;
+    c.back.style.display = front ? "none" : ""; c.front.style.display = front ? "" : "none";
+    c.el.style.visibility = tt < 0 ? "hidden" : "visible";
+    c.el.setAttribute("transform", `translate(${(x + ox).toFixed(1)} ${(y + oy).toFixed(1)}) rotate(${rot.toFixed(2)}) scale(${(sx * bump).toFixed(3)} ${bump.toFixed(3)}) translate(${-x} ${-y})`);
+  }
+  const { set, act } = speakers(t);
+  for (const f of R.figs) {
+    const talk = set.has(f.who), sd = f.seed * 10, st = f.st;
+    if (f.who === "КУЗЬМИЧ") {
+      f.reels.forEach((r, k) => r.setAttribute("transform", `rotate(${((at * (talk ? 160 : 40) + k * 90) % 360).toFixed(1)} ${r.dataset.x} ${r.dataset.y})`));
+      if (f.lamps) [...f.lamps.children].forEach((c, k) => c.setAttribute("opacity",
+        talk ? (Math.sin(at * 23 + k * 1.9) > -.2 ? 1 : .3) : (.82 + .18 * Math.sin(at * 2 + k)).toFixed(2)));
+      f.el.setAttribute("transform", `translate(0 ${(talk ? -Math.abs(Math.sin(at * 9)) * 2 : 0).toFixed(2)})`);
+      continue;
+    }
+    if (f.who === "ПЫЛЕСОС") { f.el.setAttribute("transform", `translate(${(Math.sin(at * 6 + sd) * 4).toFixed(2)} ${(-Math.abs(Math.sin(at * 12 + sd)) * 3).toFixed(2)})`); continue; }
+    if (st === "обморок") {
+      // шатается, потом валится вбок за край кадра; приземление = звук «бум» (правило в раскадровка.py: доля кадра .45)
+      const land = FALL_AT * sh.d, q = clamp((lt - (land - .42)) / .42);
+      const wob = Math.sin(lt * 9) * 5 * clamp(lt / .3) * (1 - q);
+      const bounce = lt > land ? -7 * Math.exp(-(lt - land) * 7) * Math.abs(Math.sin((lt - land) * 14)) : 0;
+      f.el.setAttribute("transform", `rotate(${(wob + 92 * q * q + bounce).toFixed(2)})`);
+      f.arms.forEach((a, k) => a.el.setAttribute("transform", `rotate(${(-a.sg * (10 + 14 * Math.abs(Math.sin(lt * 11 + k)) * (1 - q))).toFixed(2)} ${a.x} ${a.y})`));
+    } else if (f.who !== "МАМА") {
+      const br = .012 * Math.sin(at * 2 * Math.PI / 3.1 + sd);
+      const tr = st === "испуг" ? Math.sin(at * 40 + sd) * .7 : 0;
+      const hop = talk ? -Math.abs(Math.sin(at * 4.5 + sd)) * 1.5 : 0;
+      f.el.setAttribute("transform", `translate(${tr.toFixed(2)} ${hop.toFixed(2)}) scale(1 ${(1 + br).toFixed(4)})`);
+      // жесты: свободная рука поднимается фразами и «отбивает» ритм речи, вторая помогает слабее
+      const ln = act.find(l => l.who === f.who || l.who === "ВСЕ ХОРОМ");
+      const ramp = ln ? clamp((t - ln.a) / .3) * clamp((ln.b - t) / .3) : 0;
+      const lead = f.seed < .5 ? -1 : 1;
+      for (const a of f.arms) {
+        let ang;
+        if (a.free) {
+          const phrase = Math.pow(.5 + .5 * Math.sin(at * 1.9 + sd + (a.sg === lead ? 0 : 2.2)), 2);
+          const beat = Math.sin(at * 8.4 + sd) * 6 * phrase;
+          ang = (a.sg === lead ? 1 : .45) * (16 + phrase * 34 + beat) * ramp + Math.sin(at * 1.3 + sd + a.sg) * 1.5;
+        } else ang = Math.sin(at * 6.5 + sd + a.sg) * 3.5 * ramp;
+        a.el.setAttribute("transform", `rotate(${(-a.sg * ang).toFixed(2)} ${a.x} ${a.y})`);
+      }
+    }
+    if (f.head) {
+      const y = +f.head.dataset.y;
+      let rot = Math.sin(at * 1.1 + sd) * 1.5, ty = 0;
+      if (talk) { rot += Math.sin(at * 5.3 + sd) * 4; ty = -Math.abs(Math.sin(at * 9 + sd)) * 1.4; }
+      if (st === "плачет") ty += Math.sin(at * 17) * 1.1;
+      f.head.setAttribute("transform", `translate(0 ${ty.toFixed(2)}) rotate(${rot.toFixed(2)} 0 ${y})`);
+    }
+    if (f.eyes) {
+      const per = 2.6 + f.seed * 2.4, ph = (at + f.seed * 5) % per, y = +f.eyes.dataset.y;
+      const k = ph < .14 ? Math.max(.08, Math.abs(1 - ph / .07)) : 1;
+      f.eyes.setAttribute("transform", `translate(0 ${y}) scale(1 ${k.toFixed(3)}) translate(0 ${-y})`);
+    }
+    if (f.mo) {
+      let open = 0;
+      if (talk) { const syl = Math.abs(Math.sin(at * Math.PI * 4.6 + sd)); open = syl > .25 ? syl * (.6 + .4 * Math.abs(Math.sin(at * 2.3 + sd))) : 0; }
+      f.mo.setAttribute("ry", (open * (MOUTH_OPEN[f.who] || MOUTH_DEFAULT)).toFixed(2));
+      if (f.mr) f.mr.style.display = open > .18 ? "none" : "";
+    }
+    if (f.tear) f.tear.setAttribute("transform", `translate(0 ${((at * 6) % 5).toFixed(2)})`);
+  }
+  let fo = 0;
+  if (sh.tr === "затемнение") fo = clamp((lt - (sh.d - .5)) / .5);
+  if (i > 0 && D.shots[i - 1].tr === "затемнение") fo = Math.max(fo, 1 - clamp(lt / .35));
+  if (i === 0) fo = Math.max(fo, 1 - clamp(lt / .25));
+  fade.style.opacity = fo.toFixed(3);
+  // субтитры как в TikTok: по 3–4 слова, текущее слово жёлтое
+  const l = act[act.length - 1];
+  if (l && $("subs").checked) {
+    const words = l.text.split(" "), chunks = []; let c = [];
+    for (const w of words) { if (c.length && (c.join(" ").length + w.length > 18)) { chunks.push(c); c = []; } c.push(w); }
+    if (c.length) chunks.push(c);
+    const q = clamp((t - l.a) / (l.b - l.a)), total = l.text.length; let acc = 0, ci = 0, wi = 0, n = 0;
+    outer: for (let a = 0; a < chunks.length; a++) for (let b = 0; b < chunks[a].length; b++) {
+      acc += chunks[a][b].length + 1; ci = a; wi = b; if (acc / total >= q) break outer;
+    }
+    const col = (D.colors || {})[l.who] || "#fff";
+    sub.innerHTML = `<span class="who" style="background:${col}">${l.who}</span><br>` +
+      chunks[ci].map((w, k) => `<span class="w${k === wi ? " on" : ""}">${w}</span>`).join(" ");
+  } else sub.innerHTML = "";
+  seek.value = t; $("time").textContent = fmt(t) + " / " + fmt(D.total);
+}
+window.renderAt = render;
+
+function audio(t0, t1) {
+  if (!$("snd").checked) return;
+  for (const l of D.lines) if (l.a >= t0 && l.a < t1 && !fired.has(l.r)) { fired.add(l.r); new Audio(D.audioDir + encodeURIComponent(l.file)).play().catch(() => {}); }
+  for (const [k, x] of D.sfx.entries()) if (x.t >= t0 && x.t < t1 && !fired.has("fx" + k)) {
+    fired.add("fx" + k);
+    const a = new Audio(D.sfxDir + encodeURIComponent(x.f)); a.volume = x.v;
+    a.play().then(() => setTimeout(() => a.pause(), x.d * 1000)).catch(() => {});
+  }
+}
+function tick(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  if (playing) { const t0 = T; T += dt; audio(t0, T); if (T >= D.total) { T = D.total - .01; setPlay(false); } render(T); }
+  requestAnimationFrame(tick);
+}
+function setPlay(v) { playing = v; $("play").textContent = v ? "❚❚ Пауза" : "▶ Смотреть"; fired = new Set(D.lines.filter(l => l.a < T).map(l => l.r)); }
+function go(t) { T = clamp(t, 0, D.total - .01); fired = new Set(D.lines.filter(l => l.a < T).map(l => l.r)); render(T); }
+seek.max = D.total;
+$("play").onclick = () => setPlay(!playing);
+seek.oninput = () => go(+seek.value);
+$("subs").onchange = () => render(T);
+document.addEventListener("keydown", e => {
+  if (e.code === "Space") { e.preventDefault(); setPlay(!playing); }
+  else if (e.key === "ArrowRight") go(T + 5); else if (e.key === "ArrowLeft") go(T - 5);
+});
+if (location.hash.includes("export")) document.body.classList.add("export");
+const m = location.hash.match(/t=([\d.]+)/);
+go(m ? +m[1] : 0);
+requestAnimationFrame(tick);
+</script></body></html>
